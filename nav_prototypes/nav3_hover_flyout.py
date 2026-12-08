@@ -53,7 +53,7 @@ from PySide6.QtWidgets import (
     QLabel, QMainWindow, QVBoxLayout, QWidget,
 )
 
-from common import C, CATEGORIES, NavItem, PageStack, Sidebar, TopBar, apply_theme, font, styled
+from common import C, CATEGORIES, NavItem, PageStack, PROPOSED_TIP, Sidebar, TopBar, apply_theme, crumb_parts, font, styled
 
 STALL_MS = 280       # cursor parked inside the triangle this long -> user changed their mind
 CLOSE_MS = 240       # grace period before closing once the cursor is outside everything
@@ -96,16 +96,20 @@ def global_rect(widget: QWidget) -> QRectF:
 # The flyout menu
 # =============================================================================
 class FlyoutItem(QAbstractButton):
-    def __init__(self, title: str, desc: str, active: bool, parent=None):
+    def __init__(self, title: str, desc: str, active: bool, tentative: bool = False, parent=None):
         super().__init__(parent)
         self.setText(title)
         self.desc = desc
         self.active = active
+        self.tentative = tentative  # a "?" page in the design doc -> "Proposed" tag
         self._hover = False
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(54)
         self._title_font = font(13, QFont.Weight.Medium)
         self._desc_font = font(12)
+        self._tag_font = font(10, QFont.Weight.DemiBold)
+        if tentative:
+            self.setToolTip(PROPOSED_TIP)
 
     def sizeHint(self) -> QSize:
         return QSize(FLYOUT_WIDTH - 16, 54)
@@ -133,6 +137,15 @@ class FlyoutItem(QAbstractButton):
         p.setFont(self._title_font)
         p.setPen(QColor(C.ACCENT if self.active else C.TEXT))
         p.drawText(QRectF(12, 9, width, 18), Qt.AlignLeft | Qt.AlignVCenter, self.text())
+        if self.tentative:  # amber "Proposed" tag right after the title
+            x = 12 + QFontMetrics(self._title_font).horizontalAdvance(self.text()) + 8
+            tag = QRectF(x, 10, QFontMetrics(self._tag_font).horizontalAdvance("Proposed") + 14, 16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#fdf3e1"))
+            p.drawRoundedRect(tag, 8, 8)
+            p.setFont(self._tag_font)
+            p.setPen(QColor("#b45309"))
+            p.drawText(tag, Qt.AlignCenter, "Proposed")
         p.setFont(self._desc_font)
         p.setPen(QColor(C.MUTED))
         desc = QFontMetrics(self._desc_font).elidedText(self.desc, Qt.ElideRight, width)
@@ -176,7 +189,7 @@ class Flyout(QFrame):
             old.hide()
             old.deleteLater()
         for j, sub in enumerate(cat.subs):
-            item = FlyoutItem(sub.name, sub.desc, j == active_sub)
+            item = FlyoutItem(sub.name, sub.desc, j == active_sub, sub.tentative)
             item.clicked.connect(lambda _checked=False, j=j: self.subClicked.emit(j))
             self.items.addWidget(item)
             # Gotcha: a child added to an ALREADY VISIBLE parent stays hidden until the
@@ -433,7 +446,7 @@ class FlyoutWindow(QMainWindow):
             if cat.group != group:
                 self.sidebar.add_section(cat.group)
                 group = cat.group
-            item = NavItem(cat.name, cat.icon, badge=cat.badge, hover_follows_mouse=False)
+            item = NavItem(cat.name, cat.icon, hover_follows_mouse=False)
             item.clicked.connect(lambda _checked=False, i=i: self._on_category_clicked(i))
             self.sidebar.add_widget(item)
             self.nav_items.append(item)
@@ -448,7 +461,7 @@ class FlyoutWindow(QMainWindow):
         self.show_triangle.toggled.connect(self._on_debug_toggled)
         self.topbar.add_widget(self.show_triangle)
         col.addWidget(self.topbar)
-        self.pages = PageStack(show_header=True)
+        self.pages = PageStack()
         col.addWidget(self.pages, 1)
 
         layout.addWidget(self.sidebar)
@@ -519,7 +532,7 @@ class FlyoutWindow(QMainWindow):
             item.set_active(i == cat_index)
         cat = CATEGORIES[cat_index]
         sub = cat.subs[sub_index]
-        self.topbar.set_crumb(cat.name, sub.name)
+        self.topbar.set_crumb(*crumb_parts(cat, sub))
         self.pages.show_page(cat, sub)
 
     def _on_category_clicked(self, index: int) -> None:

@@ -5,13 +5,13 @@ Everything that is NOT the navigation idea itself lives here, so each nav_*.py
 file can focus on one concept:
 
   * theme colours + the app-wide Qt stylesheet (QSS)
-  * demo data (categories, sub-pages, fake table rows / stats)
-  * small custom-painted widgets (icons, sidebar rows, sparklines, status pills)
-  * build_page(): turns a (category, sub-page) pair into a realistic-looking page
+  * the navigation structure (views -> sections -> categories -> pages), from the design doc
+  * small custom-painted widgets (icons, sidebar rows)
+  * PageView: a placeholder page showing just the section and page title
 
 Concepts worth noticing in this file:
   - Custom painting (paintEvent + QPainter) gives you pixel-level control that
-    stylesheets can't, e.g. the sidebar rows, icons and sparklines.
+    stylesheets can't, e.g. the sidebar rows, icons and chevrons.
   - Qt "properties" (PySide6.QtCore.Property) expose a Python attribute to Qt's
     meta-object system, which is what lets QPropertyAnimation animate it.
   - Pages are built lazily and cached (PageStack) - creating widgets is the
@@ -19,9 +19,7 @@ Concepts worth noticing in this file:
 """
 from __future__ import annotations  # allows `list[Sub]` style hints on Python 3.9
 
-import random
-from dataclasses import dataclass, field
-from datetime import date, timedelta
+from dataclasses import dataclass
 
 from PySide6.QtCore import (
     Property, QAbstractAnimation, QEasingCurve, QEvent, QPointF, QPropertyAnimation,
@@ -31,11 +29,8 @@ from PySide6.QtGui import (
     QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QApplication, QFrame,
-    QGraphicsOpacityEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QStyle,
-    QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout,
+    QLabel, QLineEdit, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 
@@ -59,13 +54,10 @@ class C:
     BG = "#f6f7f9"
     CARD = "#ffffff"
     BORDER = "#e6e8ec"
-    ROW_LINE = "#f0f1f4"
     TEXT = "#111827"
     TEXT_2 = "#374151"
     MUTED = "#6b7280"
     FAINT = "#9ca3af"
-    GREEN = "#16a34a"
-    RED = "#dc2626"
 
 
 COLOR_TOKENS = {k: v for k, v in vars(C).items() if not k.startswith("_")}
@@ -75,16 +67,12 @@ COLOR_TOKENS = {k: v for k, v in vars(C).items() if not k.startswith("_")}
 BASE_QSS = """
 QMainWindow { background: @BG; }
 QWidget#content, QWidget#page { background: @BG; }
-QScrollArea#pageScroll, QScrollArea#pageScroll > QWidget#qt_scrollarea_viewport { background: @BG; border: none; }
 
 QLabel { color: @TEXT; background: transparent; }
 QLabel[muted="true"] { color: @MUTED; }
-QLabel#pageTitle { font-size: 22px; font-weight: 600; }
-QLabel#cardTitle { font-size: 14px; font-weight: 600; }
-QLabel#statLabel { color: @MUTED; font-size: 12px; font-weight: 500; }
-QLabel#statValue { font-size: 24px; font-weight: 600; }
+QLabel#pageTitle { font-size: 26px; font-weight: 600; }
+QLabel#pageSection { color: @FAINT; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
 
-QFrame#card { background: @CARD; border: 1px solid @BORDER; border-radius: 12px; }
 QFrame#topbar { background: @CARD; border: none; border-bottom: 1px solid @BORDER; }
 
 QLineEdit#search {
@@ -93,32 +81,12 @@ QLineEdit#search {
 }
 QLineEdit#search:focus { border: 1px solid @ACCENT; background: @CARD; }
 
-QPushButton[kind="primary"] {
-    background: @ACCENT; color: white; border: none; border-radius: 8px;
-    padding: 8px 14px; font-weight: 600;
-}
-QPushButton[kind="primary"]:hover { background: @ACCENT_HOVER; }
-QPushButton[kind="ghost"] {
-    background: @CARD; color: @TEXT_2; border: 1px solid @BORDER; border-radius: 8px;
-    padding: 8px 14px; font-weight: 500;
-}
-QPushButton[kind="ghost"]:hover { background: #f3f4f6; }
-QPushButton[kind="link"] { background: transparent; border: none; color: @ACCENT; font-weight: 600; }
-QPushButton[kind="link"]:hover { color: @ACCENT_HOVER; }
-
-QTableWidget {
-    background: transparent; border: none; color: @TEXT_2; outline: 0;
-    selection-background-color: @ACCENT_SOFT; selection-color: @TEXT;
-}
-QTableWidget::item { border-bottom: 1px solid @ROW_LINE; padding-left: 12px; padding-right: 12px; }
-QHeaderView { background: transparent; }
-QHeaderView::section {
-    background: transparent; color: @FAINT; border: none; border-bottom: 1px solid @BORDER;
-    padding-left: 12px; padding-right: 12px; font-size: 11px; font-weight: 600;
-}
-
 QCheckBox { color: @TEXT_2; spacing: 8px; }
 
+QLabel#proposed {
+    background: #fdf3e1; color: #b45309; border-radius: 10px;
+    padding: 2px 9px; font-size: 11px; font-weight: 600;
+}
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: rgba(17, 24, 39, 0.18); border-radius: 3px; min-height: 30px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -169,194 +137,116 @@ def font(px: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
 
 
 # =============================================================================
-# Demo data
+# Navigation structure - mirrors "UI and system design.md"
 # =============================================================================
+# How the design doc maps onto these classes:
+#   ## X View          -> a key in VIEWS ("Manager", "Team leader", "Employee")
+#   ### X section      -> Category.group: a non-clickable label in the sidebar
+#   ##### **Item**     -> a Category: clickable; hover lists its pages, click opens them
+#   bullet points      -> Sub: one page (= one tab in the tab island) each
+#   "?" items          -> Sub(tentative=True): included, but marked "Proposed"
+
+
 @dataclass
 class Sub:
     name: str
-    desc: str
+    desc: str = ""              # one line under the page name in the hover menus
+    tentative: bool = False     # a "?" item in the design doc
 
 
 @dataclass
 class Category:
     name: str
     icon: str
-    group: str
-    subs: list[Sub] = field(default_factory=list)
-    badge: str = ""
+    group: str                  # the "###" section it sits under
+    subs: list[Sub]
+    view: str = ""              # filled in below
 
 
-CATEGORIES: list[Category] = [
-    Category("Dashboard", "dashboard", "Workspace", [
-        Sub("Overview", "Company-wide KPIs at a glance"),
-        Sub("Analytics", "Trends, cohorts and funnels"),
-        Sub("Reports", "Scheduled and saved reports"),
-    ]),
-    Category("Sales", "sales", "Workspace", [
-        Sub("Pipeline", "Every open opportunity, by stage"),
-        Sub("Deals", "Closed and in-flight deals"),
-        Sub("Quotes", "Proposals awaiting a signature"),
-        Sub("Forecasts", "Projected revenue by quarter"),
-    ], badge="12"),
-    Category("Customers", "customers", "Workspace", [
-        Sub("Accounts", "Organisations you do business with"),
-        Sub("Contacts", "People at your customer accounts"),
-        Sub("Segments", "Saved audiences and filters"),
-    ]),
-    Category("Inventory", "inventory", "Workspace", [
-        Sub("Products", "Catalogue, pricing and variants"),
-        Sub("Warehouses", "Locations and capacity"),
-        Sub("Suppliers", "Vendors and lead times"),
-        Sub("Stock movements", "Transfers, receipts and adjustments"),
-    ]),
-    Category("Finance", "finance", "Workspace", [
-        Sub("Invoices", "Billing documents and payment status"),
-        Sub("Expenses", "Team spend and receipts"),
-        Sub("Payroll", "Monthly payroll runs"),
-        Sub("Tax", "VAT returns and filings"),
-    ], badge="3"),
-    # Worst-case stress test: 9 sub-pages (widest tab island, tallest accordion/flyout)
-    Category("Projects", "dashboard", "Workspace", [
-        Sub("Overview", "Every project and its health"),
-        Sub("Roadmap", "Quarterly plan and themes"),
-        Sub("Backlog", "Unscheduled work, ranked"),
-        Sub("Sprints", "Current and upcoming iterations"),
-        Sub("Milestones", "Key dates and deliverables"),
-        Sub("Timesheets", "Hours logged per person"),
-        Sub("Budgets", "Spend against plan"),
-        Sub("Risks", "Open risks and mitigations"),
-        Sub("Documents", "Specs, briefs and sign-offs"),
-    ]),
-    Category("Team", "team", "Organisation", [
-        Sub("Members", "Everyone in your workspace"),
-        Sub("Roles & permissions", "Who can see and do what"),
-        Sub("Schedules", "Shifts, leave and availability"),
-    ]),
-    Category("Settings", "settings", "Organisation", [
-        Sub("General", "Workspace name, locale and branding"),
-        Sub("Billing", "Plan, seats and payment method"),
-        Sub("Integrations", "Connected apps and webhooks"),
-        Sub("Security", "SSO, 2FA and audit log"),
-    ]),
-]
+# Categories that appear in more than one view are built by functions, so each
+# view gets its own object (each one records which view it belongs to).
+def _dashboard(desc: str) -> Category:
+    return Category("Dashboard", "dashboard", "Home", [Sub("Dashboard", desc)])
 
-# (label, kind) - `kind` picks how a fake value is generated (see _stat_value)
-STATS = {
-    "Dashboard": [("Revenue", "money"), ("Active users", "int"), ("Conversion", "pct"), ("Avg. session", "dur")],
-    "Sales": [("Pipeline value", "money"), ("Open deals", "int"), ("Win rate", "pct"), ("Avg. deal size", "money_s")],
-    "Customers": [("Total accounts", "int"), ("New this month", "int_s"), ("Retention", "pct"), ("NPS", "score")],
-    "Inventory": [("SKUs tracked", "int"), ("Stock value", "money"), ("Low stock", "int_s"), ("Fill rate", "pct")],
-    "Finance": [("Cash on hand", "money"), ("Monthly burn", "money"), ("Gross margin", "pct"), ("Runway", "months")],
-    "Projects": [("Active projects", "int_s"), ("On track", "pct"), ("Budget used", "money"), ("Hours logged", "int")],
-    "Team": [("Headcount", "int_s"), ("Open roles", "int_s"), ("Utilisation", "pct"), ("Avg. tenure", "years")],
-    "Settings": [("Integrations", "int_s"), ("API calls (24h)", "int"), ("Uptime", "uptime"), ("Seats used", "int_s")],
+
+def _todo_list() -> Category:
+    return Category("Todo list", "todo", "Home", [Sub("Todo list", "Your personal to-do list")])
+
+
+def _knowledge_base() -> Category:
+    return Category("Knowledge base", "book", "Home", [Sub("Knowledge base", "Guides, policies and how-tos")])
+
+
+def _team_insights() -> Category:
+    return Category("Team insights", "team", "Management", [
+        Sub("Overview", "People, leader, resources, progress, projects, delivery and workload"),
+        Sub("People", "Everyone in this team"),
+        Sub("Leader", "Who leads this team"),
+        Sub("Resources", "Tools, budget and equipment the team uses"),
+        Sub("Progress", "Milestones and completion"),
+        Sub("Assigned projects", "Projects this team is working on"),
+        Sub("Task delivery", "Tasks delivered on time, early or late"),
+        Sub("Workload", "How busy each person is"),
+    ])
+
+
+def _my_tasks() -> Category:
+    return Category("My tasks", "check", "Tasks", [Sub("Assigned tasks", "Tasks assigned to you")])
+
+
+VIEWS: dict[str, list[Category]] = {
+    "Manager": [
+        _dashboard("Overview of the company at a glance"),
+        _todo_list(),
+        _knowledge_base(),
+        Category("Project insights", "insights", "Management", [
+            Sub("Overview", "Teams, progress, allocation, resources and training needs"),
+            Sub("Teams", "Teams working on this project"),
+            Sub("Progress", "Milestones and completion"),
+            Sub("Allocation", "Who is allocated to this project"),
+            Sub("Resources", "Budget, tools and equipment"),
+            Sub("Training needs", "Areas where training is needed"),
+        ]),
+        Category("Project allocation", "folder", "Management", [
+            Sub("Projects", "Create and modify projects"),
+            Sub("Team allocation", "Allocate teams to projects"),
+        ]),
+        _team_insights(),
+        Category("Team management", "settings", "Management", [
+            Sub("Create teams", "Set up a new team", tentative=True),
+            Sub("Modify teams", "Change the members and details of a team", tentative=True),
+            Sub("Assign leaders", "Choose who leads each team", tentative=True),
+        ]),
+    ],
+    "Team leader": [
+        _dashboard("Overview of your teams at a glance"),
+        _todo_list(),
+        _knowledge_base(),
+        Category("Task board", "kanban", "Tasks", [
+            Sub("Kanban board", "Your team's tasks by status"),
+            Sub("Task creation", "Add new tasks to the board"),
+            Sub("Task assignment", "Give tasks to team members"),
+        ]),
+        _my_tasks(),
+        _team_insights(),
+    ],
+    "Employee": [
+        _dashboard("Tasks to do at a glance"),
+        _todo_list(),
+        _knowledge_base(),
+        Category("Task board", "kanban", "Tasks", [
+            Sub("Kanban board", "Your team's tasks by status"),
+            Sub("Task assignment", "Pick up or hand over tasks", tentative=True),
+        ]),
+        _my_tasks(),
+    ],
 }
+for _view, _cats in VIEWS.items():
+    for _cat in _cats:
+        _cat.view = _view
 
-# (column header, kind) - "status:A,B,C" columns get coloured pills
-TABLES = {
-    "Dashboard": [("Report", "report"), ("Owner", "person"), ("Updated", "date"), ("Views", "int"),
-                  ("Status", "status:Published,Scheduled,Draft")],
-    "Sales": [("Deal", "deal"), ("Account", "company"), ("Owner", "person"), ("Value", "money"),
-              ("Close date", "date"), ("Stage", "status:Won,Negotiation,Proposal,Lost")],
-    "Customers": [("Account", "company"), ("Contact", "person"), ("Email", "email"), ("Location", "city"),
-                  ("MRR", "money_s"), ("Status", "status:Active,Trial,Churned")],
-    "Inventory": [("Product", "product"), ("SKU", "sku"), ("Warehouse", "warehouse"), ("On hand", "int"),
-                  ("Unit cost", "money_s"), ("Status", "status:In stock,Low stock,Out of stock")],
-    "Finance": [("Reference", "ref"), ("Counterparty", "company"), ("Category", "fincat"), ("Date", "date"),
-                ("Amount", "money"), ("Status", "status:Paid,Pending,Overdue")],
-    "Projects": [("Project", "deal"), ("Client", "company"), ("Lead", "person"), ("Budget", "money"),
-                 ("Due", "date"), ("Status", "status:On track,At risk,Blocked")],
-    "Team": [("Name", "person"), ("Role", "role"), ("Department", "dept"), ("Location", "city"),
-             ("Started", "date"), ("Status", "status:Online,Away,Offline")],
-    "Settings": [("Integration", "integration"), ("Scope", "scope"), ("Last sync", "date"), ("Events", "int"),
-                 ("Status", "status:Connected,Needs review,Disconnected")],
-}
-
-STATUS_TONE = {
-    "positive": {"Published", "Won", "Active", "In stock", "Paid", "Online", "Connected", "On track"},
-    "warning": {"Scheduled", "Negotiation", "Trial", "Low stock", "Pending", "Away", "Needs review", "At risk"},
-    "negative": {"Lost", "Churned", "Out of stock", "Overdue", "Disconnected", "Blocked"},
-}
-TONE_COLORS = {  # (background, foreground)
-    "positive": ("#e8f7ee", "#15803d"),
-    "warning": ("#fdf3e1", "#b45309"),
-    "negative": ("#fdecec", "#b91c1c"),
-    "neutral": ("#eef0f4", "#4b5563"),
-}
-
-FIRST = ["Ava", "Liam", "Maya", "Noah", "Zara", "Ethan", "Priya", "Oscar", "Leah", "Kai", "Isla", "Theo", "Nina", "Omar"]
-LAST = ["Patel", "Nguyen", "Okafor", "Fischer", "Moreau", "Silva", "Kowalski", "Hughes", "Tanaka", "Reyes", "Bennett"]
-COMPANIES = ["Halcyon Labs", "Bluepeak", "Northgate Logistics", "Verdant Foods", "Lumen Health", "Ironbark Ltd",
-             "Copperline", "Solstice Media", "Arclight Systems", "Fernhill & Co", "Quayside Retail", "Brightwater"]
-PRODUCTS = ["Ergo desk chair", "Standing desk pro", "USB-C dock", "27\" monitor", "ANC headset",
-            "Mechanical keyboard", "Laptop sleeve", "HD webcam", "Desk lamp", "Cable kit"]
-WAREHOUSES = ["Leicester DC", "Manchester hub", "Bristol north", "Glasgow east", "Rotterdam EU"]
-CITIES = ["London", "Manchester", "Berlin", "Amsterdam", "Dublin", "Lisbon", "Toronto", "Austin"]
-ROLES = ["Engineer", "Designer", "Product manager", "Account executive", "Data analyst", "Support lead"]
-DEPTS = ["Platform", "Growth", "Sales", "Operations", "Finance", "People"]
-REPORTS = ["Weekly revenue", "Churn cohort", "Funnel by channel", "Regional sales", "Board pack",
-           "Marketing ROI", "Ops scorecard"]
-DEALS = ["Annual renewal", "Platform upgrade", "Pilot expansion", "Enterprise licence", "Onboarding package",
-         "Multi-year deal"]
-FINCAT = ["Software", "Travel", "Payroll", "Hardware", "Marketing", "Office"]
-INTEGRATIONS = ["Slack", "Stripe", "HubSpot", "GitHub", "Xero", "Zendesk", "Snowflake", "Google Workspace"]
-SCOPES = ["Read only", "Read & write", "Admin", "Webhooks"]
-TODAY = date(2026, 12, 1)
-RIGHT_ALIGNED = {"money", "money_s", "int"}
-
-
-def _stat_value(kind: str, rng: random.Random) -> str:
-    if kind == "money":
-        return f"£{rng.uniform(120, 980):.1f}k"
-    if kind == "money_s":
-        return f"£{rng.randint(1200, 24000):,}"
-    if kind == "int":
-        return f"{rng.randint(1200, 48000):,}"
-    if kind == "int_s":
-        return str(rng.randint(4, 140))
-    if kind == "pct":
-        return f"{rng.uniform(18, 96):.1f}%"
-    if kind == "uptime":
-        return f"{rng.uniform(99.5, 99.99):.2f}%"
-    if kind == "dur":
-        return f"{rng.randint(2, 9)}m {rng.randint(0, 59):02d}s"
-    if kind == "score":
-        return str(rng.randint(28, 72))
-    if kind == "months":
-        return f"{rng.randint(9, 30)} mo"
-    if kind == "years":
-        return f"{rng.uniform(1.2, 4.8):.1f} yrs"
-    return "-"
-
-
-def _cell(kind: str, rng: random.Random) -> str:
-    person = f"{rng.choice(FIRST)} {rng.choice(LAST)}"
-    if kind == "person":
-        return person
-    if kind == "email":
-        first, last = person.lower().split()
-        return f"{first}.{last}@{rng.choice(COMPANIES).split()[0].lower()}.com"
-    if kind == "company":
-        return rng.choice(COMPANIES)
-    if kind == "money":
-        return f"£{rng.randint(800, 64000):,}"
-    if kind == "money_s":
-        return f"£{rng.randint(40, 2400):,}"
-    if kind == "int":
-        return f"{rng.randint(3, 4800):,}"
-    if kind == "date":
-        return (TODAY - timedelta(days=rng.randint(0, 120))).strftime("%d %b %Y")
-    if kind == "sku":
-        return f"SKU-{rng.randint(1000, 9999)}"
-    if kind == "ref":
-        return f"INV-{rng.randint(10000, 99999)}"
-    if kind.startswith("status:"):
-        options = kind.split(":", 1)[1].split(",")
-        weights = [len(options) - i for i in range(len(options))]  # first option most likely
-        return rng.choices(options, weights=weights)[0]
-    pools = {"product": PRODUCTS, "warehouse": WAREHOUSES, "city": CITIES, "role": ROLES, "dept": DEPTS,
-             "report": REPORTS, "deal": DEALS, "fincat": FINCAT, "integration": INTEGRATIONS, "scope": SCOPES}
-    return rng.choice(pools.get(kind, ["-"]))
+# Prototypes 1-3 show the Manager view; prototype 4 can switch between all three.
+CATEGORIES: list[Category] = VIEWS["Manager"]
 
 
 # =============================================================================
@@ -376,7 +266,36 @@ def paint_icon(p: QPainter, name: str, rect: QRectF, color: QColor) -> None:
     if name == "dashboard":
         for x, y in ((3, 3), (13, 3), (3, 13), (13, 13)):
             p.drawRoundedRect(QRectF(x, y, 8, 8), 2, 2)
-    elif name == "sales":
+    elif name == "todo":  # checklist: three boxes + lines, first one ticked
+        for y in (5, 12, 19):
+            p.drawRoundedRect(QRectF(3, y - 2.5, 5, 5), 1.2, 1.2)
+            p.drawLine(QPointF(11, y), QPointF(21, y))
+    elif name == "book":
+        p.drawRoundedRect(QRectF(4, 3, 16, 18), 2, 2)
+        p.drawLine(QPointF(8, 3), QPointF(8, 21))  # spine
+        p.drawLine(QPointF(11.5, 8), QPointF(16, 8))
+        p.drawLine(QPointF(11.5, 12), QPointF(16, 12))
+    elif name == "kanban":  # three columns of different heights
+        for x, h in ((3, 12), (9.5, 18), (16, 8)):
+            p.drawRoundedRect(QRectF(x, 3, 5, h), 1.5, 1.5)
+    elif name == "check":
+        p.drawEllipse(QPointF(12, 12), 9, 9)
+        path = QPainterPath(QPointF(8, 12.5))
+        path.lineTo(11, 15.5)
+        path.lineTo(16.5, 9.5)
+        p.drawPath(path)
+    elif name == "folder":
+        path = QPainterPath(QPointF(3, 18))
+        path.lineTo(3, 6)
+        path.lineTo(9, 6)
+        path.lineTo(11, 8.5)
+        path.lineTo(21, 8.5)
+        path.lineTo(21, 18)
+        path.quadTo(21, 20, 19, 20)
+        path.lineTo(5, 20)
+        path.quadTo(3, 20, 3, 18)
+        p.drawPath(path)
+    elif name in ("sales", "insights"):
         path = QPainterPath(QPointF(3, 17))
         path.lineTo(9, 11)
         path.lineTo(13, 15)
@@ -637,6 +556,7 @@ class Sidebar(QWidget):
         brand.addStretch()
         outer.addLayout(brand)
         outer.addSpacing(16)
+        self._header_slot = outer.count()  # set_header_widget() inserts here, under the logo
 
         # body
         self.body = styled(QWidget(), "sidebarBody")
@@ -682,13 +602,40 @@ class Sidebar(QWidget):
         self.body_layout.insertWidget(self.body_layout.count() - 1, widget)
 
     def add_section(self, text: str) -> None:
+        """A non-clickable section divider: a thin horizontal rule (except first) + a small label."""
+        first = self.body_layout.count() == 1  # only the trailing stretch so far
+        if not first:
+            rule = QFrame()
+            rule.setObjectName("divider")
+            rule.setFixedHeight(1)
+            wrap = QWidget()
+            wrap_row = QHBoxLayout(wrap)
+            wrap_row.setContentsMargins(20, 12, 20, 0)
+            wrap_row.addWidget(rule)
+            self.add_widget(wrap)
         label = QLabel(text.upper())
         label.setObjectName("sectionLabel")
         f = font(11, QFont.Weight.DemiBold)
         f.setLetterSpacing(QFont.AbsoluteSpacing, 0.8)  # QSS has no letter-spacing, so use QFont
         label.setFont(f)
-        label.setContentsMargins(20, 14 if self.body_layout.count() > 1 else 4, 0, 6)
+        label.setContentsMargins(20, 4 if first else 12, 0, 6)
         self.add_widget(label)
+
+    def set_header_widget(self, widget: QWidget) -> None:
+        """Put a widget (e.g. a view switcher) between the logo and the navigation rows."""
+        wrap = QWidget()
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(12, 0, 12, 14)
+        row.addWidget(widget)
+        self.layout().insertWidget(self._header_slot, wrap)
+
+    def clear_items(self) -> None:
+        """Remove every row and section label (used when switching views)."""
+        while self.body_layout.count() > 1:  # keep the trailing stretch
+            widget = self.body_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
 
 
 class TopBar(QFrame):
@@ -779,218 +726,49 @@ class TopBar(QFrame):
 # =============================================================================
 # Page content widgets
 # =============================================================================
-class Sparkline(QWidget):
-    def __init__(self, values: list[float], color: str, parent=None):
-        super().__init__(parent)
-        self.values = values
-        self.color = QColor(color)
-        self.setFixedSize(84, 30)
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        lo, hi = min(self.values), max(self.values)
-        span = (hi - lo) or 1.0
-        w, h, pad = self.width(), self.height(), 3
-        pts = [QPointF(pad + i * (w - 2 * pad) / (len(self.values) - 1),
-                       h - pad - (v - lo) / span * (h - 2 * pad)) for i, v in enumerate(self.values)]
-        line = QPainterPath(pts[0])
-        for pt in pts[1:]:
-            line.lineTo(pt)
-        area = QPainterPath(line)
-        area.lineTo(pts[-1].x(), h)
-        area.lineTo(pts[0].x(), h)
-        area.closeSubpath()
-        grad = QLinearGradient(0, 0, 0, h)
-        top = QColor(self.color)
-        top.setAlpha(55)
-        bottom = QColor(self.color)
-        bottom.setAlpha(0)
-        grad.setColorAt(0, top)
-        grad.setColorAt(1, bottom)
-        p.fillPath(area, grad)
-        pen = QPen(self.color, 1.8)
-        pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(pen)
-        p.drawPath(line)
+PROPOSED_TIP = 'Marked "?" in the design doc - not confirmed yet'
 
 
-class StatCard(QFrame):
-    def __init__(self, label: str, kind: str, rng: random.Random, parent=None):
-        super().__init__(parent)
-        self.setObjectName("card")
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        delta = rng.uniform(-9, 15)
-        up = delta >= 0
-        tone = C.GREEN if up else C.RED
-        values = [50.0]
-        for _ in range(23):  # random walk drifting in the direction of the delta
-            values.append(values[-1] + rng.uniform(-5, 5) + delta * 0.6)
-
-        # Layout: [label ....... sparkline]
-        #         [big value              ]
-        #         [▲ 4.2%  vs last month  ]
-        # Stacking vertically keeps each card's minimum width small, so four of them
-        # fit side by side even on a ~1000px wide content area.
-        col = QVBoxLayout(self)
-        col.setContentsMargins(18, 14, 16, 16)
-        col.setSpacing(2)
-        top = QHBoxLayout()
-        lab = QLabel(label)
-        lab.setObjectName("statLabel")
-        top.addWidget(lab, 0, Qt.AlignTop)
-        top.addStretch(1)
-        top.addWidget(Sparkline(values, tone))
-        col.addLayout(top)
-        value = QLabel(_stat_value(kind, rng))
-        value.setObjectName("statValue")
-        col.addWidget(value)
-        trend = QLabel(f'<span style="color:{tone}; font-weight:600">{"▲" if up else "▼"} {abs(delta):.1f}%</span>'
-                       f'<span style="color:{C.FAINT}">&nbsp;&nbsp;vs last month</span>')
-        trend.setFont(font(12))
-        col.addWidget(trend)
+def proposed_pill() -> QLabel:
+    """Small amber "Proposed" tag for pages that were a "?" in the design doc."""
+    pill = QLabel("Proposed")
+    pill.setObjectName("proposed")
+    pill.setToolTip(PROPOSED_TIP)
+    return pill
 
 
-class StatusDelegate(QStyledItemDelegate):
-    """Draws a table cell as a coloured pill (e.g. a green 'Paid').
+def crumb_parts(cat: Category, sub: Sub) -> tuple:
+    """Breadcrumb for a page: "Category / Page", or just "Category" when it only has one page."""
+    return (cat.name,) if len(cat.subs) == 1 else (cat.name, sub.name)
 
-    A delegate controls how a model/view cell is painted - the standard way to
-    customise individual cells without subclassing the whole table.
+
+class PageView(QWidget):
+    """A placeholder page: the category ("section") it belongs to and its title.
+
+    Single-page categories just show the category name as the title.
     """
 
-    def paint(self, p: QPainter, option: QStyleOptionViewItem, index):
-        # 1) let Qt draw the normal cell background (selection, row line) but no text
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        text = opt.text
-        opt.text = ""
-        style = opt.widget.style() if opt.widget else QApplication.style()
-        style.drawControl(QStyle.CE_ItemViewItem, opt, p, opt.widget)
-
-        # 2) draw our pill on top
-        tone = next((t for t, names in STATUS_TONE.items() if text in names), "neutral")
-        bg, fg = TONE_COLORS[tone]
-        f = font(12, QFont.Weight.Medium)
-        fm = QFontMetrics(f)
-        r = QRectF(option.rect.x() + 12, option.rect.center().y() - 11, fm.horizontalAdvance(text) + 26, 22)
-        p.save()
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(bg))
-        p.drawRoundedRect(r, 11, 11)
-        p.setBrush(QColor(fg))
-        p.drawEllipse(QPointF(r.left() + 10, r.center().y()), 3, 3)
-        p.setPen(QColor(fg))
-        p.setFont(f)
-        p.drawText(r.adjusted(18, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
-        p.restore()
-
-
-def _table_card(cat: Category, sub: Sub, rng: random.Random) -> QFrame:
-    columns = TABLES[cat.name]
-    rows = 8
-    card = QFrame()
-    card.setObjectName("card")
-    col = QVBoxLayout(card)
-    col.setContentsMargins(0, 0, 0, 8)
-    col.setSpacing(0)
-
-    head = QHBoxLayout()
-    head.setContentsMargins(20, 16, 16, 10)
-    title = QLabel(f"Recent {sub.name.lower()}")
-    title.setObjectName("cardTitle")
-    count = QLabel(f"{rows} of {rng.randint(40, 480)}")
-    count.setProperty("muted", True)
-    view_all = QPushButton("View all →")
-    view_all.setProperty("kind", "link")
-    view_all.setCursor(Qt.PointingHandCursor)
-    head.addWidget(title)
-    head.addSpacing(6)
-    head.addWidget(count)
-    head.addStretch(1)
-    head.addWidget(view_all)
-    col.addLayout(head)
-
-    table = QTableWidget(rows, len(columns))
-    table.verticalHeader().hide()
-    table.setShowGrid(False)
-    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectRows)
-    table.setFocusPolicy(Qt.NoFocus)
-    table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.Stretch)
-    header.setFixedHeight(38)
-    header.setHighlightSections(False)
-    table.verticalHeader().setDefaultSectionSize(46)
-
-    bold = font(13, QFont.Weight.Medium)
-    for c, (name, kind) in enumerate(columns):
-        h_item = QTableWidgetItem(name.upper())
-        align = Qt.AlignRight if kind in RIGHT_ALIGNED else Qt.AlignLeft
-        h_item.setTextAlignment(align | Qt.AlignVCenter)
-        table.setHorizontalHeaderItem(c, h_item)
-        if kind.startswith("status:"):
-            table.setItemDelegateForColumn(c, StatusDelegate(table))
-        for r in range(rows):
-            item = QTableWidgetItem(_cell(kind, rng))
-            item.setTextAlignment(align | Qt.AlignVCenter)
-            if c == 0:
-                item.setFont(bold)
-                item.setForeground(QColor(C.TEXT))
-            table.setItem(r, c, item)
-
-    # size the table to its rows so the *page* scrolls, not the table
-    table.setFixedHeight(header.height() + rows * 46 + 4)
-    tbl_wrap = QHBoxLayout()
-    tbl_wrap.setContentsMargins(8, 0, 8, 0)
-    tbl_wrap.addWidget(table)
-    col.addLayout(tbl_wrap)
-    return card
-
-
-def build_page(cat: Category, sub: Sub, show_header: bool = True) -> QWidget:
-    """Build a demo page. Seeding the RNG with the page name keeps the data stable between visits."""
-    rng = random.Random(f"{cat.name}/{sub.name}")
-    scroll = QScrollArea()
-    scroll.setObjectName("pageScroll")
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # pages reflow to the width instead
-    page = styled(QWidget(), "page")
-    col = QVBoxLayout(page)
-    col.setContentsMargins(32, 24, 32, 32)
-    col.setSpacing(20)
-
-    if show_header:
-        head = QHBoxLayout()
-        titles = QVBoxLayout()
-        titles.setSpacing(4)
+    def __init__(self, cat: Category, sub: Sub):
+        super().__init__()
+        self.setObjectName("page")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(32, 28, 32, 32)
+        col.setSpacing(6)
+        if len(cat.subs) > 1:
+            section = QLabel(cat.name.upper())
+            section.setObjectName("pageSection")
+            col.addWidget(section)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
         title = QLabel(sub.name)
         title.setObjectName("pageTitle")
-        desc = QLabel(sub.desc)
-        desc.setProperty("muted", True)
-        titles.addWidget(title)
-        titles.addWidget(desc)
-        head.addLayout(titles)
-        head.addStretch(1)
-        for text, kind in (("Export", "ghost"), ("+  Create", "primary")):
-            btn = QPushButton(text)
-            btn.setProperty("kind", kind)
-            btn.setCursor(Qt.PointingHandCursor)
-            head.addWidget(btn, 0, Qt.AlignVCenter)
-        col.addLayout(head)
-
-    stats = QHBoxLayout()
-    stats.setSpacing(16)
-    for label, kind in STATS[cat.name]:
-        stats.addWidget(StatCard(label, kind, rng))
-    col.addLayout(stats)
-    col.addWidget(_table_card(cat, sub, rng))
-    col.addStretch(1)
-    scroll.setWidget(page)
-    return scroll
+        title_row.addWidget(title)
+        if sub.tentative:
+            title_row.addWidget(proposed_pill(), 0, Qt.AlignVCenter)
+        title_row.addStretch(1)
+        col.addLayout(title_row)
+        col.addStretch(1)
 
 
 def fade_in(widget: QWidget, duration: int = 200) -> None:
@@ -1010,15 +788,15 @@ def fade_in(widget: QWidget, duration: int = 200) -> None:
 class PageStack(QStackedWidget):
     """A QStackedWidget that builds pages on first visit and caches them afterwards."""
 
-    def __init__(self, show_header: bool = True, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.show_header = show_header
-        self._pages: dict[tuple[str, str], QWidget] = {}
+        self._pages: dict[tuple[str, str, str], QWidget] = {}
 
     def show_page(self, cat: Category, sub: Sub) -> None:
-        key = (cat.name, sub.name)
+        # the view is part of the key: "Dashboard / Overview" differs per role
+        key = (cat.view, cat.name, sub.name)
         if key not in self._pages:
-            self._pages[key] = build_page(cat, sub, self.show_header)
+            self._pages[key] = PageView(cat, sub)
             self.addWidget(self._pages[key])
         page = self._pages[key]
         if self.currentWidget() is not page:
