@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from common import C, CATEGORIES, NavItem, PageStack, Sidebar, TopBar, apply_theme, styled
+from common import C, CATEGORIES, NavItem, PageStack, PROPOSED_TIP, Sidebar, TopBar, apply_theme, crumb_parts, styled
 
 ISLAND_QSS = """
 QPushButton#islandTab {
@@ -45,6 +45,7 @@ QPushButton#islandTab {
 }
 QPushButton#islandTab:hover:!checked { color: @TEXT; }
 QPushButton#islandTab:checked { color: white; }
+QPushButton#islandTab[tentative="true"] { font-style: italic; }
 
 QMenu#islandMenu {
     background: @CARD; border: 1px solid @BORDER; border-radius: 10px; padding: 6px;
@@ -103,16 +104,20 @@ class TabIsland(QWidget):
     indicatorRect = Property(QRectF, _get_indicator, _set_indicator)
 
     # ---- public API -----------------------------------------------------------
-    def set_tabs(self, names: list, current: int = 0) -> None:
+    def set_tabs(self, names: list, current: int = 0, tentative: list = None) -> None:
+        """`tentative[i]` True = a "?" page from the design doc: drawn in italics."""
         self._current = -1  # reset first: resizeEvent may fire while we rebuild
         self._anim.stop()
         for b in self._buttons:
             b.hide()
             b.deleteLater()  # freed once control returns to the event loop
-        # `i=i` freezes the loop variable; without it every lambda would see the last i
         self._buttons = [self._make_button(name) for name in names]
         for i, b in enumerate(self._buttons):
+            # `i=i` freezes the loop variable; without it every lambda would see the last i
             b.clicked.connect(lambda _checked=False, i=i: self.set_current(i))
+            if tentative and tentative[i]:
+                b.setProperty("tentative", True)  # matched by the [tentative="true"] QSS rule
+                b.setToolTip(PROPOSED_TIP)
         self.set_current(current, animate=False)
 
     def set_current(self, index: int, animate: bool = True) -> None:
@@ -241,10 +246,11 @@ class TabIsland(QWidget):
         menu.setAttribute(Qt.WA_TranslucentBackground)
         for i in self._hidden:
             action = menu.addAction(self._buttons[i].text())
+            f = QFont(menu.font())
             if i == self._current:
-                bold = QFont(menu.font())
-                bold.setWeight(QFont.Weight.DemiBold)
-                action.setFont(bold)
+                f.setWeight(QFont.Weight.DemiBold)
+            f.setItalic(bool(self._buttons[i].property("tentative")))
+            action.setFont(f)
             action.triggered.connect(lambda _checked=False, i=i: self.set_current(i))
         # open just below the More button, right-aligned with it
         below = self._more.mapToGlobal(QPoint(self._more.width(), self._more.height() + 8))
@@ -301,7 +307,7 @@ class TabIslandWindow(QMainWindow):
             if cat.group != group:
                 self.sidebar.add_section(cat.group)
                 group = cat.group
-            item = NavItem(cat.name, cat.icon, badge=cat.badge)
+            item = NavItem(cat.name, cat.icon)
             item.clicked.connect(lambda _checked=False, i=i: self.select_category(i))
             self.sidebar.add_widget(item)
             self.items.append(item)
@@ -320,7 +326,7 @@ class TabIslandWindow(QMainWindow):
         self.topbar.set_center(self.island)
         col.addWidget(self.topbar)
 
-        self.pages = PageStack(show_header=True)
+        self.pages = PageStack()
         col.addWidget(self.pages, 1)
 
         layout.addWidget(self.sidebar)
@@ -335,13 +341,15 @@ class TabIslandWindow(QMainWindow):
             item.set_active(i == index)
         cat = CATEGORIES[index]
         # set_tabs() emits currentChanged, which loads the page via _on_tab_changed
-        self.island.set_tabs([s.name for s in cat.subs], self.last_tab.get(index, 0))
+        self.island.set_tabs([s.name for s in cat.subs], self.last_tab.get(index, 0),
+                             [s.tentative for s in cat.subs])
+        self.island.setVisible(len(cat.subs) > 1)  # a single page has nothing to switch between
 
     def _on_tab_changed(self, tab: int) -> None:
         self.last_tab[self.current_cat] = tab
         cat = CATEGORIES[self.current_cat]
         sub = cat.subs[tab]
-        self.topbar.set_crumb(cat.name, sub.name)
+        self.topbar.set_crumb(*crumb_parts(cat, sub))
         self.pages.show_page(cat, sub)
 
 

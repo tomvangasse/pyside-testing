@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QMainWindow, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from common import C, CATEGORIES, NavItem, PageStack, Sidebar, TopBar, apply_theme, styled
+from common import C, CATEGORIES, NavItem, PageStack, Sidebar, TopBar, apply_theme, crumb_parts, styled
 
 ANIM_MS = 280
 
@@ -57,7 +57,7 @@ class AccordionSection(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
 
-        self.header = NavItem(cat.name, cat.icon, has_children=True, badge=cat.badge)
+        self.header = NavItem(cat.name, cat.icon, has_children=True)
         self.header.clicked.connect(lambda: self.set_expanded(not self.expanded))
         col.addWidget(self.header)
 
@@ -139,7 +139,7 @@ class AccordionWindow(QMainWindow):
         self.single_open.setToolTip("When on, opening a category collapses the others")
         self.topbar.add_widget(self.single_open)
         col.addWidget(self.topbar)
-        self.pages = PageStack(show_header=True)
+        self.pages = PageStack()
         col.addWidget(self.pages, 1)
 
         layout.addWidget(self.sidebar)
@@ -162,7 +162,7 @@ class AccordionWindow(QMainWindow):
                 item.set_active(i == cat_index and j == sub_index)
         cat = CATEGORIES[cat_index]
         sub = cat.subs[sub_index]
-        self.topbar.set_crumb(cat.name, sub.name)
+        self.topbar.set_crumb(*crumb_parts(cat, sub))
         self.pages.show_page(cat, sub)
 
 
